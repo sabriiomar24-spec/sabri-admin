@@ -19,6 +19,9 @@ export default function Home() {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [recoveryMode, setRecoveryMode] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [channels, setChannels] = useState([]);
   const [form, setForm] = useState(emptyForm);
   const [editingId, setEditingId] = useState(null);
@@ -33,15 +36,24 @@ export default function Home() {
     });
 
     const { data: listener } = supabase.auth.onAuthStateChange(
-      (_event, session) => setUser(session?.user || null)
+      (event, session) => {
+        setUser(session?.user || null);
+
+        if (event === "PASSWORD_RECOVERY") {
+          setRecoveryMode(true);
+          setMessage("أدخل كلمة المرور الجديدة.");
+        }
+      }
     );
 
     return () => listener.subscription.unsubscribe();
   }, []);
 
   useEffect(() => {
-    if (user?.id === ADMIN_UID) loadChannels();
-  }, [user]);
+    if (user?.id === ADMIN_UID && !recoveryMode) {
+      loadChannels();
+    }
+  }, [user, recoveryMode]);
 
   async function login(e) {
     e.preventDefault();
@@ -49,7 +61,7 @@ export default function Home() {
     setMessage("");
 
     const { data, error } = await supabase.auth.signInWithPassword({
-      email,
+      email: email.trim(),
       password
     });
 
@@ -60,6 +72,38 @@ export default function Home() {
       setMessage("هذا الحساب ليس حساب المدير.");
     } else {
       setMessage("تم تسجيل الدخول بنجاح.");
+    }
+
+    setBusy(false);
+  }
+
+  async function changePassword(e) {
+    e.preventDefault();
+
+    if (newPassword.length < 6) {
+      setMessage("يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.");
+      return;
+    }
+
+    if (newPassword !== confirmPassword) {
+      setMessage("كلمتا المرور غير متطابقتين.");
+      return;
+    }
+
+    setBusy(true);
+    setMessage("");
+
+    const { error } = await supabase.auth.updateUser({
+      password: newPassword
+    });
+
+    if (error) {
+      setMessage("تعذر تغيير كلمة المرور: " + error.message);
+    } else {
+      setRecoveryMode(false);
+      setNewPassword("");
+      setConfirmPassword("");
+      setMessage("تم تغيير كلمة المرور بنجاح. يمكنك الآن استخدام كلمة المرور الجديدة.");
     }
 
     setBusy(false);
@@ -122,6 +166,7 @@ export default function Home() {
       stream_url: channel.stream_url || "",
       user_agent: channel.user_agent || ""
     });
+
     setEditingId(channel.id);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -157,6 +202,45 @@ export default function Home() {
     return <main style={styles.page}>جارٍ التحميل...</main>;
   }
 
+  if (recoveryMode) {
+    return (
+      <main style={styles.page}>
+        <section style={styles.login}>
+          <h1 style={styles.logo}>SABRI ADMIN</h1>
+          <p>إعادة تعيين كلمة المرور</p>
+
+          <form onSubmit={changePassword}>
+            <input
+              style={styles.input}
+              type="password"
+              placeholder="كلمة المرور الجديدة"
+              value={newPassword}
+              onChange={e => setNewPassword(e.target.value)}
+              required
+              minLength={6}
+            />
+
+            <input
+              style={styles.input}
+              type="password"
+              placeholder="تأكيد كلمة المرور الجديدة"
+              value={confirmPassword}
+              onChange={e => setConfirmPassword(e.target.value)}
+              required
+              minLength={6}
+            />
+
+            <button style={styles.primary} disabled={busy}>
+              {busy ? "جارٍ الحفظ..." : "حفظ كلمة المرور الجديدة"}
+            </button>
+          </form>
+
+          <p>{message}</p>
+        </section>
+      </main>
+    );
+  }
+
   if (!user) {
     return (
       <main style={styles.page}>
@@ -173,6 +257,7 @@ export default function Home() {
               onChange={e => setEmail(e.target.value)}
               required
             />
+
             <input
               style={styles.input}
               type="password"
@@ -181,6 +266,7 @@ export default function Home() {
               onChange={e => setPassword(e.target.value)}
               required
             />
+
             <button style={styles.primary} disabled={busy}>
               {busy ? "جارٍ الدخول..." : "تسجيل الدخول"}
             </button>
@@ -210,6 +296,7 @@ export default function Home() {
           <h1 style={styles.logo}>SABRI ADMIN</h1>
           <p>لوحة إدارة القنوات</p>
         </div>
+
         <button style={styles.secondary} onClick={logout}>
           خروج
         </button>
@@ -219,42 +306,63 @@ export default function Home() {
         <h2>{editingId ? "تعديل قناة" : "إضافة قناة جديدة"}</h2>
 
         <form onSubmit={saveChannel}>
-          <input style={styles.input} placeholder="اسم القناة"
+          <input
+            style={styles.input}
+            placeholder="اسم القناة"
             value={form.name}
             onChange={e => setForm({...form, name: e.target.value})}
-            required />
+            required
+          />
 
-          <input style={styles.input} placeholder="الدولة"
+          <input
+            style={styles.input}
+            placeholder="الدولة"
             value={form.country}
-            onChange={e => setForm({...form, country: e.target.value})} />
+            onChange={e => setForm({...form, country: e.target.value})}
+          />
 
-          <input style={styles.input} placeholder="التصنيف"
+          <input
+            style={styles.input}
+            placeholder="التصنيف"
             value={form.category}
-            onChange={e => setForm({...form, category: e.target.value})} />
+            onChange={e => setForm({...form, category: e.target.value})}
+          />
 
-          <input style={styles.input} placeholder="رابط شعار القناة"
+          <input
+            style={styles.input}
+            placeholder="رابط شعار القناة"
             value={form.logo}
-            onChange={e => setForm({...form, logo: e.target.value})} />
+            onChange={e => setForm({...form, logo: e.target.value})}
+          />
 
-          <input style={styles.input} placeholder="رابط البث HTTP أو HTTPS"
+          <input
+            style={styles.input}
+            placeholder="رابط البث HTTP أو HTTPS"
             value={form.stream_url}
             onChange={e => setForm({...form, stream_url: e.target.value})}
-            required />
+            required
+          />
 
-          <input style={styles.input} placeholder="User Agent (اختياري)"
+          <input
+            style={styles.input}
+            placeholder="User Agent (اختياري)"
             value={form.user_agent}
-            onChange={e => setForm({...form, user_agent: e.target.value})} />
+            onChange={e => setForm({...form, user_agent: e.target.value})}
+          />
 
           <button style={styles.primary} disabled={busy}>
             {busy ? "جارٍ الحفظ..." : editingId ? "حفظ التعديلات" : "إضافة القناة"}
           </button>
 
           {editingId && (
-            <button type="button" style={styles.secondary}
+            <button
+              type="button"
+              style={styles.secondary}
               onClick={() => {
                 setForm(emptyForm);
                 setEditingId(null);
-              }}>
+              }}
+            >
               إلغاء التعديل
             </button>
           )}
@@ -277,13 +385,19 @@ export default function Home() {
               <strong>{channel.name}</strong>
               <p>{channel.country} · {channel.category}</p>
             </div>
+
             <div style={styles.actions}>
-              <button style={styles.secondary}
-                onClick={() => editChannel(channel)}>
+              <button
+                style={styles.secondary}
+                onClick={() => editChannel(channel)}
+              >
                 تعديل
               </button>
-              <button style={styles.danger}
-                onClick={() => deleteChannel(channel.id)}>
+
+              <button
+                style={styles.danger}
+                onClick={() => deleteChannel(channel.id)}
+              >
                 حذف
               </button>
             </div>
