@@ -15,19 +15,82 @@ const emptyForm = {
   user_agent: ""
 };
 
+function normalizeName(name) {
+  return (name || "")
+    .normalize("NFKC")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLocaleLowerCase();
+}
+
+// قراءة ملف M3U واستخراج القنوات
+function parseM3U(content) {
+  const lines = content
+    .replace(/^\uFEFF/, "")
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean);
+
+  const result = [];
+  let current = null;
+
+  for (const line of lines) {
+    if (line.startsWith("#EXTINF:")) {
+      const comma = line.indexOf(",");
+      const info = comma >= 0 ? line.slice(0, comma) : line;
+      const name = comma >= 0 ? line.slice(comma + 1).trim() : "";
+
+      const getAttr = key => {
+        const match = info.match(
+          new RegExp(key + '="([^"]*)"', "i")
+        );
+        return match ? match[1].trim() : "";
+      };
+
+      current = {
+        name,
+        country: getAttr("tvg-country"),
+        category: getAttr("group-title"),
+        logo: getAttr("tvg-logo"),
+        stream_url: "",
+        user_agent: ""
+      };
+    } else if (
+      current &&
+      !line.startsWith("#") &&
+      /^https?:\/\//i.test(line)
+    ) {
+      current.stream_url = line;
+
+      if (current.name && current.stream_url) {
+        result.push(current);
+      }
+
+      current = null;
+    }
+  }
+
+  return result;
+}
+
 export default function Home() {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+
   const [recoveryMode, setRecoveryMode] = useState(false);
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+
   const [channels, setChannels] = useState([]);
   const [form, setForm] = useState(emptyForm);
   const [editingId, setEditingId] = useState(null);
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+
   const [message, setMessage] = useState("");
+  const [m3uUrl, setM3uUrl] = useState("");
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -81,7 +144,7 @@ export default function Home() {
     e.preventDefault();
 
     if (newPassword.length < 6) {
-      setMessage("يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.");
+      setMessage("كلمة المرور يجب أن تتكون من 6 أحرف على الأقل.");
       return;
     }
 
@@ -103,15 +166,13 @@ export default function Home() {
       setRecoveryMode(false);
       setNewPassword("");
       setConfirmPassword("");
-      setMessage("تم تغيير كلمة المرور بنجاح. يمكنك الآن استخدام كلمة المرور الجديدة.");
+      setMessage("تم تغيير كلمة المرور بنجاح.");
     }
 
     setBusy(false);
   }
 
   async function loadChannels() {
-    setBusy(true);
-
     const { data, error } = await supabase
       .from("channels")
       .select("*")
@@ -122,10 +183,9 @@ export default function Home() {
     } else {
       setChannels(data || []);
     }
-
-    setBusy(false);
   }
 
+  // إضافة قناة أو استبدال القناة القديمة بنفس الاسم
   async function saveChannel(e) {
     e.preventDefault();
 
@@ -134,27 +194,217 @@ export default function Home() {
     setBusy(true);
     setMessage("");
 
-    const payload = {
-      ...form,
-      name: form.name.trim(),
-      stream_url: form.stream_url.trim(),
-      is_active: true
-    };
+    try {
+      const payload = {
+        ...form,
+        name: form.name.trim().replace(/\s+/g, " "),
+        country: form.country.trim(),
+        category: form.category.trim(),
+        logo: form.logo.trim(),
+        stream_url: form.stream_url.trim(),
+        user_agent: form.user_agent.trim(),
+        is_active: true
+      };
 
-    const result = editingId
-      ? await supabase.from("channels").update(payload).eq("id", editingId)
-      : await supabase.from("channels").insert([payload]);
+      if (!payload.name || !payload.stream_url) {
+        setMessage("اسم القناة ورابط البث مطلوبان.");
+        return;
+      }
 
-    if (result.error) {
-      setMessage("تعذر حفظ القناة: " + result.error.message);
-    } else {
-      setMessage(editingId ? "تم تعديل القناة." : "تمت إضافة القناة.");
+      const { data: existing, error: searchError } = await supabase
+        .from("channels")
+        .select("id, name");
+
+      if (searchError) throw searchError;
+
+      const duplicate = (existing || []).find(channel =>
+        normalizeName(channel.name) === normalizeName(payload.name) &&
+        channel.id !== editingId
+      );
+
+      if (editingId && duplicate) {
+        setMessage("هذا الاسم مستخدم في قناة أخرى.");
+        return;
+      }
+
+      let result;
+
+      if (duplicate) {
+        result = await supabase
+          .from("channels")
+          .update(payload)
+          .eq("id", duplicate.id);
+      } else if (editingId) {
+        result = await supabase
+          .from("channels")
+          .update(payload)
+          .eq("id", editingId);
+      } else {
+        result = await supabase
+          .from("channels")
+          .insert([payload]);
+      }
+
+      if (result.error) throw result.error;
+
+      setMessage(
+        duplicate
+          ? "تم استبدال القناة القديمة بنجاح."
+          : editingId
+            ? "تم تعديل القناة بنجاح."
+            : "تمت إضافة القناة بنجاح."
+      );
+
       setForm(emptyForm);
       setEditingId(null);
       await loadChannels();
+
+    } catch (error) {
+      setMessage("تعذر حفظ القناة: " + error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // استيراد قنوات M3U وحفظها مع منع التكرار
+  async function importM3U(content) {
+    if (user?.id !== ADMIN_UID) return;
+
+    const parsed = parseM3U(content);
+
+    if (parsed.length === 0) {
+      setMessage("لم يتم العثور على قنوات صالحة في ملف M3U.");
+      return;
     }
 
-    setBusy(false);
+    setBusy(true);
+    setMessage("جارٍ استيراد " + parsed.length + " قناة...");
+
+    let added = 0;
+    let replaced = 0;
+    let failed = 0;
+
+    try {
+      const { data: existing, error } = await supabase
+        .from("channels")
+        .select("id, name");
+
+      if (error) throw error;
+
+      const channelMap = new Map();
+
+      (existing || []).forEach(channel => {
+        const key = normalizeName(channel.name);
+        if (key && !channelMap.has(key)) {
+          channelMap.set(key, channel.id);
+        }
+      });
+
+      for (const channel of parsed) {
+        const payload = {
+          ...emptyForm,
+          ...channel,
+          name: channel.name.trim().replace(/\s+/g, " "),
+          is_active: true
+        };
+
+        const key = normalizeName(payload.name);
+        const existingId = channelMap.get(key);
+
+        let result;
+
+        if (existingId) {
+          result = await supabase
+            .from("channels")
+            .update(payload)
+            .eq("id", existingId);
+
+          if (!result.error) replaced++;
+        } else {
+          result = await supabase
+            .from("channels")
+            .insert([payload])
+            .select("id")
+            .single();
+
+          if (!result.error) {
+            added++;
+            if (result.data?.id) {
+              channelMap.set(key, result.data.id);
+            }
+          }
+        }
+
+        if (result.error) {
+          failed++;
+        }
+      }
+
+      await loadChannels();
+
+      setMessage(
+        "انتهى الاستيراد: تمت إضافة " + added +
+        " قناة، واستبدال " + replaced +
+        " قناة، وتعذر حفظ " + failed + " قناة."
+      );
+
+    } catch (error) {
+      setMessage("فشل الاستيراد: " + error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function importM3UFile(e) {
+    const file = e.target.files?.[0];
+
+    if (!file) return;
+
+    try {
+      const content = await file.text();
+      await importM3U(content);
+    } catch (error) {
+      setMessage("تعذر قراءة الملف: " + error.message);
+    }
+
+    e.target.value = "";
+  }
+
+  async function importM3UUrl(e) {
+    e.preventDefault();
+
+    if (!m3uUrl.trim()) {
+      setMessage("أدخل رابط قائمة M3U.");
+      return;
+    }
+
+    setBusy(true);
+    setMessage("جارٍ تحميل القائمة...");
+
+    try {
+      const response = await fetch(m3uUrl.trim());
+
+      if (!response.ok) {
+        throw new Error("تعذر تحميل القائمة. رمز الاستجابة: " + response.status);
+      }
+
+      const content = await response.text();
+
+      if (!content.includes("#EXTM3U") && !content.includes("#EXTINF")) {
+        throw new Error("الرابط لا يحتوي على قائمة M3U صالحة.");
+      }
+
+      setBusy(false);
+      await importM3U(content);
+      setM3uUrl("");
+
+    } catch (error) {
+      setBusy(false);
+      setMessage(
+        "تعذر تحميل الرابط: " + error.message +
+        ". قد يمنع الخادم الوصول من المتصفح (CORS). جرّب رفع ملف M3U."
+      );
+    }
   }
 
   function editChannel(channel) {
@@ -173,23 +423,27 @@ export default function Home() {
 
   async function deleteChannel(id) {
     if (user?.id !== ADMIN_UID) return;
+
     if (!window.confirm("هل تريد حذف هذه القناة؟")) return;
 
     setBusy(true);
 
-    const { error } = await supabase
-      .from("channels")
-      .delete()
-      .eq("id", id);
+    try {
+      const { error } = await supabase
+        .from("channels")
+        .delete()
+        .eq("id", id);
 
-    if (error) {
-      setMessage("تعذر حذف القناة: " + error.message);
-    } else {
+      if (error) throw error;
+
       setMessage("تم حذف القناة.");
       await loadChannels();
-    }
 
-    setBusy(false);
+    } catch (error) {
+      setMessage("تعذر حذف القناة: " + error.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function logout() {
@@ -223,7 +477,7 @@ export default function Home() {
             <input
               style={styles.input}
               type="password"
-              placeholder="تأكيد كلمة المرور الجديدة"
+              placeholder="تأكيد كلمة المرور"
               value={confirmPassword}
               onChange={e => setConfirmPassword(e.target.value)}
               required
@@ -231,7 +485,7 @@ export default function Home() {
             />
 
             <button style={styles.primary} disabled={busy}>
-              {busy ? "جارٍ الحفظ..." : "حفظ كلمة المرور الجديدة"}
+              حفظ كلمة المرور
             </button>
           </form>
 
@@ -302,6 +556,7 @@ export default function Home() {
         </button>
       </header>
 
+      {/* إضافة وتعديل القنوات */}
       <section style={styles.panel}>
         <h2>{editingId ? "تعديل قناة" : "إضافة قناة جديدة"}</h2>
 
@@ -369,27 +624,91 @@ export default function Home() {
         </form>
       </section>
 
+      {/* استيراد M3U */}
+      <section style={styles.panel}>
+        <h2>استيراد قوائم M3U</h2>
+
+        <p style={styles.hint}>
+          يمكنك رفع ملف M3U من هاتفك واستخراج القنوات تلقائياً.
+          القنوات الموجودة بنفس الاسم سيتم تحديثها بدلاً من تكرارها.
+        </p>
+
+        <label style={styles.fileLabel}>
+          اختيار ملف M3U
+          <input
+            type="file"
+            accept=".m3u,.m3u8,.txt"
+            onChange={importM3UFile}
+            disabled={busy}
+            style={{display: "block", marginTop: "12px"}}
+          />
+        </label>
+
+        <div style={styles.divider}></div>
+
+        <h3>استيراد بواسطة رابط</h3>
+
+        <form onSubmit={importM3UUrl}>
+          <input
+            style={styles.input}
+            type="url"
+            placeholder="ضع رابط قائمة M3U هنا"
+            value={m3uUrl}
+            onChange={e => setM3uUrl(e.target.value)}
+          />
+
+          <button style={styles.primary} disabled={busy}>
+            {busy ? "جارٍ الاستيراد..." : "استيراد من الرابط"}
+          </button>
+        </form>
+      </section>
+
+      {/* قائمة القنوات */}
       <section style={styles.panel}>
         <div style={styles.header}>
           <h2>القنوات ({channels.length})</h2>
-          <button style={styles.secondary} onClick={loadChannels}>
+
+          <button
+            style={styles.secondary}
+            onClick={loadChannels}
+            disabled={busy}
+          >
             تحديث
           </button>
         </div>
 
-        {channels.length === 0 && <p>لا توجد قنوات مسجلة حالياً.</p>}
+        {channels.length === 0 && (
+          <p>لا توجد قنوات مسجلة حالياً.</p>
+        )}
 
         {channels.map(channel => (
           <article key={channel.id} style={styles.channel}>
-            <div>
-              <strong>{channel.name}</strong>
-              <p>{channel.country} · {channel.category}</p>
+            <div style={styles.channelInfo}>
+              {channel.logo && (
+                <img
+                  src={channel.logo}
+                  alt=""
+                  style={styles.channelLogo}
+                  onError={e => {
+                    e.currentTarget.style.display = "none";
+                  }}
+                />
+              )}
+
+              <div>
+                <strong>{channel.name}</strong>
+                <p>
+                  {channel.country || "غير محدد"} ·
+                  {" "}{channel.category || "بدون تصنيف"}
+                </p>
+              </div>
             </div>
 
             <div style={styles.actions}>
               <button
                 style={styles.secondary}
                 onClick={() => editChannel(channel)}
+                disabled={busy}
               >
                 تعديل
               </button>
@@ -397,6 +716,7 @@ export default function Home() {
               <button
                 style={styles.danger}
                 onClick={() => deleteChannel(channel.id)}
+                disabled={busy}
               >
                 حذف
               </button>
@@ -405,7 +725,7 @@ export default function Home() {
         ))}
       </section>
 
-      <p style={{ color: "#38bdf8" }}>{message}</p>
+      <p style={styles.message}>{message}</p>
     </main>
   );
 }
@@ -432,7 +752,9 @@ const styles = {
     gap: "12px",
     flexWrap: "wrap"
   },
-  logo: { color: "#38bdf8" },
+  logo: {
+    color: "#38bdf8"
+  },
   panel: {
     background: "#172033",
     padding: "20px",
@@ -475,6 +797,22 @@ const styles = {
     padding: "10px 14px",
     cursor: "pointer"
   },
+  fileLabel: {
+    display: "block",
+    background: "#0b1020",
+    border: "1px solid #334155",
+    borderRadius: "8px",
+    padding: "15px",
+    marginTop: "15px"
+  },
+  hint: {
+    color: "#cbd5e1",
+    lineHeight: "1.7"
+  },
+  divider: {
+    borderTop: "1px solid #334155",
+    margin: "22px 0"
+  },
   channel: {
     display: "flex",
     justifyContent: "space-between",
@@ -484,5 +822,25 @@ const styles = {
     borderBottom: "1px solid #334155",
     padding: "14px 0"
   },
-  actions: { display: "flex", gap: "8px" }
+  channelInfo: {
+    display: "flex",
+    alignItems: "center",
+    gap: "12px"
+  },
+  channelLogo: {
+    width: "45px",
+    height: "45px",
+    objectFit: "contain",
+    borderRadius: "6px",
+    background: "#0b1020"
+  },
+  actions: {
+    display: "flex",
+    gap: "8px"
+  },
+  message: {
+    color: "#38bdf8",
+    marginTop: "20px",
+    lineHeight: "1.7"
+  }
 };
