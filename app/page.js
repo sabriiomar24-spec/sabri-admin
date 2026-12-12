@@ -15,6 +15,17 @@ const emptyForm = {
   user_agent: ""
 };
 
+const emptyMatchForm = {
+  team1_name: "",
+  team1_logo: "",
+  team2_name: "",
+  team2_logo: "",
+  competition: "",
+  match_date: "",
+  match_time: "",
+  channel_id: ""
+};
+
 function normalizeName(name) {
   return (name || "")
     .normalize("NFKC")
@@ -83,8 +94,13 @@ export default function Home() {
   const [confirmPassword, setConfirmPassword] = useState("");
 
   const [channels, setChannels] = useState([]);
+  const [matches, setMatches] = useState([]);
+
   const [form, setForm] = useState(emptyForm);
   const [editingId, setEditingId] = useState(null);
+
+  const [matchForm, setMatchForm] = useState(emptyMatchForm);
+  const [editingMatchId, setEditingMatchId] = useState(null);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -115,6 +131,7 @@ export default function Home() {
   useEffect(() => {
     if (user?.id === ADMIN_UID && !recoveryMode) {
       loadChannels();
+      loadMatches();
     }
   }, [user, recoveryMode]);
 
@@ -185,6 +202,20 @@ export default function Home() {
     }
   }
 
+  async function loadMatches() {
+    const { data, error } = await supabase
+      .from("matches")
+      .select("*")
+      .order("match_date", { ascending: true })
+      .order("match_time", { ascending: true });
+
+    if (error) {
+      setMessage("خطأ في تحميل المباريات: " + error.message);
+    } else {
+      setMatches(data || []);
+    }
+  }
+
   // إضافة قناة أو تحديث رابط البث فقط عند تكرار الاسم
   async function saveChannel(e) {
     e.preventDefault();
@@ -230,8 +261,6 @@ export default function Home() {
       let result;
 
       if (duplicate) {
-        // القناة موجودة: تحديث رابط البث فقط
-        // الشعار وبقية البيانات تبقى كما هي
         result = await supabase
           .from("channels")
           .update({
@@ -240,14 +269,12 @@ export default function Home() {
           .eq("id", duplicate.id);
 
       } else if (editingId) {
-        // تعديل يدوي للقناة: حفظ البيانات التي عدّلها المدير
         result = await supabase
           .from("channels")
           .update(payload)
           .eq("id", editingId);
 
       } else {
-        // قناة جديدة: إضافة جميع البيانات
         result = await supabase
           .from("channels")
           .insert([payload]);
@@ -257,7 +284,7 @@ export default function Home() {
 
       setMessage(
         duplicate
-          ? "تم تحديث رابط البث بنجاح مع الاحتفاظ بالشعار والبيانات القديمة."
+          ? "تم تحديث رابط البث مع الاحتفاظ بالشعار والبيانات القديمة."
           : editingId
             ? "تم تعديل القناة بنجاح."
             : "تمت إضافة القناة بنجاح."
@@ -323,8 +350,6 @@ export default function Home() {
         let result;
 
         if (existingId) {
-          // القناة موجودة: تحديث رابط البث فقط
-          // لا يتم تغيير الشعار أو الدولة أو التصنيف أو User Agent
           result = await supabase
             .from("channels")
             .update({
@@ -335,7 +360,6 @@ export default function Home() {
           if (!result.error) replaced++;
 
         } else {
-          // قناة جديدة: إضافتها بجميع بياناتها
           result = await supabase
             .from("channels")
             .insert([payload])
@@ -456,7 +480,127 @@ export default function Home() {
       await loadChannels();
 
     } catch (error) {
-      setMessage("تعذر حذف القناة: " + error.message);
+      setMessage(
+        error.code === "23503"
+          ? "لا يمكن حذف هذه القناة لأنها مرتبطة بمباراة. احذف المباراة أو غيّر قناتها أولاً."
+          : "تعذر حذف القناة: " + error.message
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // إضافة مباراة أو تعديلها
+  async function saveMatch(e) {
+    e.preventDefault();
+
+    if (user?.id !== ADMIN_UID) return;
+
+    if (channels.length === 0) {
+      setMessage("أضف قناة واحدة على الأقل قبل إضافة مباراة.");
+      return;
+    }
+
+    if (!matchForm.channel_id) {
+      setMessage("يرجى اختيار القناة الناقلة.");
+      return;
+    }
+
+    setBusy(true);
+    setMessage("");
+
+    try {
+      const payload = {
+        team1_name: matchForm.team1_name.trim(),
+        team1_logo: matchForm.team1_logo.trim(),
+        team2_name: matchForm.team2_name.trim(),
+        team2_logo: matchForm.team2_logo.trim(),
+        competition: matchForm.competition.trim(),
+        match_date: matchForm.match_date,
+        match_time: matchForm.match_time,
+        channel_id: matchForm.channel_id
+      };
+
+      if (
+        !payload.team1_name ||
+        !payload.team2_name ||
+        !payload.match_date ||
+        !payload.match_time
+      ) {
+        setMessage("يرجى إدخال أسماء الفريقين والتاريخ والتوقيت.");
+        return;
+      }
+
+      let result;
+
+      if (editingMatchId) {
+        result = await supabase
+          .from("matches")
+          .update(payload)
+          .eq("id", editingMatchId);
+      } else {
+        result = await supabase
+          .from("matches")
+          .insert([payload]);
+      }
+
+      if (result.error) throw result.error;
+
+      setMessage(
+        editingMatchId
+          ? "تم تعديل المباراة بنجاح."
+          : "تمت إضافة المباراة بنجاح."
+      );
+
+      setMatchForm(emptyMatchForm);
+      setEditingMatchId(null);
+      await loadMatches();
+
+    } catch (error) {
+      setMessage("تعذر حفظ المباراة: " + error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function editMatch(match) {
+    setMatchForm({
+      team1_name: match.team1_name || "",
+      team1_logo: match.team1_logo || "",
+      team2_name: match.team2_name || "",
+      team2_logo: match.team2_logo || "",
+      competition: match.competition || "",
+      match_date: match.match_date || "",
+      match_time: match.match_time
+        ? match.match_time.slice(0, 5)
+        : "",
+      channel_id: String(match.channel_id || "")
+    });
+
+    setEditingMatchId(match.id);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function deleteMatch(id) {
+    if (user?.id !== ADMIN_UID) return;
+
+    if (!window.confirm("هل تريد حذف هذه المباراة؟")) return;
+
+    setBusy(true);
+
+    try {
+      const { error } = await supabase
+        .from("matches")
+        .delete()
+        .eq("id", id);
+
+      if (error) throw error;
+
+      setMessage("تم حذف المباراة.");
+      await loadMatches();
+
+    } catch (error) {
+      setMessage("تعذر حذف المباراة: " + error.message);
     } finally {
       setBusy(false);
     }
@@ -465,6 +609,7 @@ export default function Home() {
   async function logout() {
     await supabase.auth.signOut();
     setChannels([]);
+    setMatches([]);
     setMessage("");
   }
 
@@ -564,7 +709,7 @@ export default function Home() {
       <header style={styles.header}>
         <div>
           <h1 style={styles.logo}>SABRI ADMIN</h1>
-          <p>لوحة إدارة القنوات</p>
+          <p>لوحة إدارة القنوات والمباريات</p>
         </div>
 
         <button style={styles.secondary} onClick={logout}>
@@ -678,6 +823,240 @@ export default function Home() {
             {busy ? "جارٍ الاستيراد..." : "استيراد من الرابط"}
           </button>
         </form>
+      </section>
+
+      {/* إدارة المباريات */}
+      <section style={styles.panel}>
+        <h2>{editingMatchId ? "تعديل المباراة" : "إضافة مباراة جديدة"}</h2>
+
+        <p style={styles.hint}>
+          أدخل بيانات الفريقين، ثم اختر القناة الناقلة من القنوات الموجودة في SABRI TV.
+        </p>
+
+        <form onSubmit={saveMatch}>
+          <h3>الفريق الأول</h3>
+
+          <input
+            style={styles.input}
+            placeholder="اسم الفريق الأول"
+            value={matchForm.team1_name}
+            onChange={e => setMatchForm({
+              ...matchForm,
+              team1_name: e.target.value
+            })}
+            required
+          />
+
+          <input
+            style={styles.input}
+            placeholder="رابط شعار الفريق الأول"
+            type="url"
+            value={matchForm.team1_logo}
+            onChange={e => setMatchForm({
+              ...matchForm,
+              team1_logo: e.target.value
+            })}
+          />
+
+          <div style={styles.divider}></div>
+
+          <h3>الفريق الثاني</h3>
+
+          <input
+            style={styles.input}
+            placeholder="اسم الفريق الثاني"
+            value={matchForm.team2_name}
+            onChange={e => setMatchForm({
+              ...matchForm,
+              team2_name: e.target.value
+            })}
+            required
+          />
+
+          <input
+            style={styles.input}
+            placeholder="رابط شعار الفريق الثاني"
+            type="url"
+            value={matchForm.team2_logo}
+            onChange={e => setMatchForm({
+              ...matchForm,
+              team2_logo: e.target.value
+            })}
+          />
+
+          <div style={styles.divider}></div>
+
+          <h3>معلومات المباراة</h3>
+
+          <input
+            style={styles.input}
+            placeholder="اسم البطولة"
+            value={matchForm.competition}
+            onChange={e => setMatchForm({
+              ...matchForm,
+              competition: e.target.value
+            })}
+          />
+
+          <label style={styles.fieldLabel}>تاريخ المباراة</label>
+          <input
+            style={styles.input}
+            type="date"
+            value={matchForm.match_date}
+            onChange={e => setMatchForm({
+              ...matchForm,
+              match_date: e.target.value
+            })}
+            required
+          />
+
+          <label style={styles.fieldLabel}>توقيت المباراة</label>
+          <input
+            style={styles.input}
+            type="time"
+            value={matchForm.match_time}
+            onChange={e => setMatchForm({
+              ...matchForm,
+              match_time: e.target.value
+            })}
+            required
+          />
+
+          <label style={styles.fieldLabel}>القناة الناقلة</label>
+
+          <select
+            style={styles.input}
+            value={matchForm.channel_id}
+            onChange={e => setMatchForm({
+              ...matchForm,
+              channel_id: e.target.value
+            })}
+            required
+          >
+            <option value="">اختر القناة الناقلة</option>
+
+            {channels.map(channel => (
+              <option key={channel.id} value={String(channel.id)}>
+                {channel.name}
+              </option>
+            ))}
+          </select>
+
+          {channels.length === 0 && (
+            <p style={styles.warning}>
+              لا توجد قنوات حالياً. أضف قناة أولاً حتى تتمكن من ربط المباراة بها.
+            </p>
+          )}
+
+          <button
+            style={styles.primary}
+            disabled={busy || channels.length === 0}
+          >
+            {busy
+              ? "جارٍ الحفظ..."
+              : editingMatchId
+                ? "حفظ تعديلات المباراة"
+                : "إضافة المباراة"}
+          </button>
+
+          {editingMatchId && (
+            <button
+              type="button"
+              style={styles.secondary}
+              onClick={() => {
+                setMatchForm(emptyMatchForm);
+                setEditingMatchId(null);
+              }}
+            >
+              إلغاء التعديل
+            </button>
+          )}
+        </form>
+      </section>
+
+      {/* قائمة المباريات */}
+      <section style={styles.panel}>
+        <div style={styles.header}>
+          <h2>المباريات ({matches.length})</h2>
+
+          <button
+            style={styles.secondary}
+            onClick={loadMatches}
+            disabled={busy}
+          >
+            تحديث
+          </button>
+        </div>
+
+        {matches.length === 0 && (
+          <p>لا توجد مباريات مسجلة حالياً.</p>
+        )}
+
+        {matches.map(match => {
+          const channel = channels.find(
+            item => String(item.id) === String(match.channel_id)
+          );
+
+          return (
+            <article key={match.id} style={styles.match}>
+              <div style={styles.matchTeams}>
+                {match.team1_logo && (
+                  <img
+                    src={match.team1_logo}
+                    alt=""
+                    style={styles.teamLogo}
+                  />
+                )}
+
+                <strong>{match.team1_name}</strong>
+
+                <span style={styles.vs}>VS</span>
+
+                {match.team2_logo && (
+                  <img
+                    src={match.team2_logo}
+                    alt=""
+                    style={styles.teamLogo}
+                  />
+                )}
+
+                <strong>{match.team2_name}</strong>
+              </div>
+
+              <p style={styles.matchDetails}>
+                البطولة: {match.competition || "غير محددة"}
+              </p>
+
+              <p style={styles.matchDetails}>
+                التاريخ: {match.match_date}
+                {" · "}
+                التوقيت: {match.match_time?.slice(0, 5)}
+              </p>
+
+              <p style={styles.matchDetails}>
+                القناة الناقلة: {channel?.name || "القناة غير موجودة"}
+              </p>
+
+              <div style={styles.actions}>
+                <button
+                  style={styles.secondary}
+                  onClick={() => editMatch(match)}
+                  disabled={busy}
+                >
+                  تعديل
+                </button>
+
+                <button
+                  style={styles.danger}
+                  onClick={() => deleteMatch(match.id)}
+                  disabled={busy}
+                >
+                  حذف
+                </button>
+              </div>
+            </article>
+          );
+        })}
       </section>
 
       {/* قائمة القنوات */}
@@ -830,6 +1209,15 @@ const styles = {
     borderTop: "1px solid #334155",
     margin: "22px 0"
   },
+  fieldLabel: {
+    display: "block",
+    color: "#cbd5e1",
+    marginTop: "14px"
+  },
+  warning: {
+    color: "#fbbf24",
+    lineHeight: "1.7"
+  },
   channel: {
     display: "flex",
     justifyContent: "space-between",
@@ -853,7 +1241,37 @@ const styles = {
   },
   actions: {
     display: "flex",
-    gap: "8px"
+    gap: "8px",
+    flexWrap: "wrap"
+  },
+  match: {
+    borderBottom: "1px solid #334155",
+    padding: "18px 0"
+  },
+  matchTeams: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "10px",
+    flexWrap: "wrap",
+    marginBottom: "12px"
+  },
+  teamLogo: {
+    width: "38px",
+    height: "38px",
+    objectFit: "contain",
+    borderRadius: "6px",
+    background: "#0b1020"
+  },
+  vs: {
+    color: "#38bdf8",
+    fontWeight: "bold",
+    padding: "0 5px"
+  },
+  matchDetails: {
+    color: "#cbd5e1",
+    lineHeight: "1.5",
+    margin: "6px 0"
   },
   message: {
     color: "#38bdf8",
