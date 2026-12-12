@@ -185,7 +185,7 @@ export default function Home() {
     }
   }
 
-  // إضافة قناة أو استبدال القناة القديمة بنفس الاسم
+  // إضافة قناة أو تحديث رابط البث فقط عند تكرار الاسم
   async function saveChannel(e) {
     e.preventDefault();
 
@@ -230,16 +230,24 @@ export default function Home() {
       let result;
 
       if (duplicate) {
+        // القناة موجودة: تحديث رابط البث فقط
+        // الشعار وبقية البيانات تبقى كما هي
         result = await supabase
           .from("channels")
-          .update(payload)
+          .update({
+            stream_url: payload.stream_url
+          })
           .eq("id", duplicate.id);
+
       } else if (editingId) {
+        // تعديل يدوي للقناة: حفظ البيانات التي عدّلها المدير
         result = await supabase
           .from("channels")
           .update(payload)
           .eq("id", editingId);
+
       } else {
+        // قناة جديدة: إضافة جميع البيانات
         result = await supabase
           .from("channels")
           .insert([payload]);
@@ -249,7 +257,7 @@ export default function Home() {
 
       setMessage(
         duplicate
-          ? "تم استبدال القناة القديمة بنجاح."
+          ? "تم تحديث رابط البث بنجاح مع الاحتفاظ بالشعار والبيانات القديمة."
           : editingId
             ? "تم تعديل القناة بنجاح."
             : "تمت إضافة القناة بنجاح."
@@ -266,7 +274,7 @@ export default function Home() {
     }
   }
 
-  // استيراد قنوات M3U وحفظها مع منع التكرار
+  // استيراد M3U مع الاحتفاظ بشعار القنوات الموجودة
   async function importM3U(content) {
     if (user?.id !== ADMIN_UID) return;
 
@@ -295,6 +303,7 @@ export default function Home() {
 
       (existing || []).forEach(channel => {
         const key = normalizeName(channel.name);
+
         if (key && !channelMap.has(key)) {
           channelMap.set(key, channel.id);
         }
@@ -314,13 +323,19 @@ export default function Home() {
         let result;
 
         if (existingId) {
+          // القناة موجودة: تحديث رابط البث فقط
+          // لا يتم تغيير الشعار أو الدولة أو التصنيف أو User Agent
           result = await supabase
             .from("channels")
-            .update(payload)
+            .update({
+              stream_url: payload.stream_url
+            })
             .eq("id", existingId);
 
           if (!result.error) replaced++;
+
         } else {
+          // قناة جديدة: إضافتها بجميع بياناتها
           result = await supabase
             .from("channels")
             .insert([payload])
@@ -329,6 +344,7 @@ export default function Home() {
 
           if (!result.error) {
             added++;
+
             if (result.data?.id) {
               channelMap.set(key, result.data.id);
             }
@@ -344,8 +360,8 @@ export default function Home() {
 
       setMessage(
         "انتهى الاستيراد: تمت إضافة " + added +
-        " قناة، واستبدال " + replaced +
-        " قناة، وتعذر حفظ " + failed + " قناة."
+        " قناة، وتحديث رابط " + replaced +
+        " قناة مع الاحتفاظ بشعاراتها، وتعذر حفظ " + failed + " قناة."
       );
 
     } catch (error) {
@@ -630,7 +646,8 @@ export default function Home() {
 
         <p style={styles.hint}>
           يمكنك رفع ملف M3U من هاتفك واستخراج القنوات تلقائياً.
-          القنوات الموجودة بنفس الاسم سيتم تحديثها بدلاً من تكرارها.
+          إذا كان اسم القناة موجوداً، سيتم تحديث رابط البث فقط
+          مع الاحتفاظ بالشعار والبيانات القديمة.
         </p>
 
         <label style={styles.fileLabel}>
