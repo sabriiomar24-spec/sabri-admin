@@ -83,6 +83,17 @@ function parseM3U(content) {
   return result;
 }
 
+function getErrorDetails(error) {
+  if (!error) return "خطأ غير معروف";
+
+  return [
+    error.message,
+    error.code ? "Code: " + error.code : "",
+    error.details ? "Details: " + error.details : "",
+    error.hint ? "Hint: " + error.hint : ""
+  ].filter(Boolean).join(" | ");
+}
+
 export default function Home() {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -108,7 +119,15 @@ export default function Home() {
   const [m3uUrl, setM3uUrl] = useState("");
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
+    let mounted = true;
+
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!mounted) return;
+
+      if (error) {
+        setMessage("تعذر التحقق من الجلسة: " + error.message);
+      }
+
       setUser(data.session?.user || null);
       setLoading(false);
     });
@@ -124,7 +143,10 @@ export default function Home() {
       }
     );
 
-    return () => listener.subscription.unsubscribe();
+    return () => {
+      mounted = false;
+      listener.subscription.unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -294,7 +316,7 @@ export default function Home() {
       setEditingId(null);
       await loadChannels();
     } catch (error) {
-      setMessage("تعذر حفظ القناة: " + error.message);
+      setMessage("تعذر حفظ القناة: " + getErrorDetails(error));
     } finally {
       setBusy(false);
     }
@@ -379,7 +401,7 @@ export default function Home() {
         " قناة مع الاحتفاظ بشعاراتها، وتعذر حفظ " + failed + " قناة."
       );
     } catch (error) {
-      setMessage("فشل الاستيراد: " + error.message);
+      setMessage("فشل الاستيراد: " + getErrorDetails(error));
     } finally {
       setBusy(false);
     }
@@ -469,7 +491,7 @@ export default function Home() {
       setMessage(
         error.code === "23503"
           ? "لا يمكن حذف هذه القناة لأنها مرتبطة بمباراة. احذف المباراة أو غيّر قناتها أولاً."
-          : "تعذر حذف القناة: " + error.message
+          : "تعذر حذف القناة: " + getErrorDetails(error)
       );
     } finally {
       setBusy(false);
@@ -479,60 +501,71 @@ export default function Home() {
   async function saveMatch(e) {
     e.preventDefault();
 
-    if (user?.id !== ADMIN_UID) {
-      setMessage("ليس لديك صلاحية إضافة المباريات.");
-      return;
-    }
-
-    if (channels.length === 0) {
-      setMessage("أضف قناة واحدة على الأقل قبل إضافة مباراة.");
-      return;
-    }
-
-    const channelId = Number(matchForm.channel_id);
-
-    if (!matchForm.channel_id || !Number.isInteger(channelId) || channelId <= 0) {
-      setMessage("يرجى اختيار قناة ناقلة صحيحة.");
-      return;
-    }
-
-    const selectedChannel = channels.find(
-      channel => Number(channel.id) === channelId
-    );
-
-    if (!selectedChannel) {
-      setMessage("القناة المختارة غير موجودة. حدّث قائمة القنوات ثم حاول مجدداً.");
-      return;
-    }
-
-    const payload = {
-      team1_name: matchForm.team1_name.trim(),
-      team1_logo: matchForm.team1_logo.trim() || null,
-      team2_name: matchForm.team2_name.trim(),
-      team2_logo: matchForm.team2_logo.trim() || null,
-      competition: matchForm.competition.trim() || null,
-      match_date: matchForm.match_date,
-      match_time: matchForm.match_time,
-      channel_id: channelId
-    };
-
-    if (
-      !payload.team1_name ||
-      !payload.team2_name ||
-      !payload.match_date ||
-      !payload.match_time
-    ) {
-      setMessage("يرجى إدخال أسماء الفريقين والتاريخ والتوقيت.");
-      return;
-    }
+    if (busy) return;
 
     setBusy(true);
-    setMessage("جارٍ حفظ المباراة...");
+    setMessage("جارٍ التحقق من حساب المدير...");
 
     try {
+      const { data: authData, error: authError } =
+        await supabase.auth.getUser();
+
+      if (authError) throw authError;
+
+      const currentUser = authData.user;
+
+      if (!currentUser) {
+        throw new Error("لا توجد جلسة تسجيل دخول فعالة.");
+      }
+
+      if (currentUser.id !== ADMIN_UID) {
+        throw new Error(
+          "معرّف الحساب الحالي لا يطابق معرّف المدير: " +
+          currentUser.id
+        );
+      }
+
+      if (channels.length === 0) {
+        throw new Error("لا توجد قنوات لاختيارها.");
+      }
+
+      const channelId = Number(matchForm.channel_id);
+
+      const selectedChannel = channels.find(
+        channel => Number(channel.id) === channelId
+      );
+
+      if (!Number.isInteger(channelId) || !selectedChannel) {
+        throw new Error("يرجى اختيار قناة ناقلة صحيحة.");
+      }
+
+      const payload = {
+        team1_name: matchForm.team1_name.trim(),
+        team1_logo: matchForm.team1_logo.trim() || null,
+        team2_name: matchForm.team2_name.trim(),
+        team2_logo: matchForm.team2_logo.trim() || null,
+        competition: matchForm.competition.trim() || null,
+        match_date: matchForm.match_date,
+        match_time: matchForm.match_time,
+        channel_id: channelId
+      };
+
+      if (
+        !payload.team1_name ||
+        !payload.team2_name ||
+        !payload.match_date ||
+        !payload.match_time
+      ) {
+        throw new Error("يرجى إكمال أسماء الفريقين والتاريخ والتوقيت.");
+      }
+
+      setMessage("جارٍ إرسال المباراة إلى قاعدة البيانات...");
+
+      const wasEditing = Boolean(editingMatchId);
+
       let result;
 
-      if (editingMatchId) {
+      if (wasEditing) {
         result = await supabase
           .from("matches")
           .update(payload)
@@ -547,25 +580,42 @@ export default function Home() {
           .single();
       }
 
-      if (result.error) throw result.error;
+      if (result.error) {
+        throw result.error;
+      }
 
       if (!result.data) {
-        throw new Error("لم تُرجع قاعدة البيانات سجل المباراة بعد الحفظ.");
+        throw new Error("لم يتم استلام بيانات المباراة بعد الحفظ.");
+      }
+
+      if (wasEditing) {
+        setMatches(previous =>
+          previous.map(match =>
+            String(match.id) === String(result.data.id)
+              ? result.data
+              : match
+          )
+        );
+      } else {
+        setMatches(previous => [result.data, ...previous]);
       }
 
       setMatchForm(emptyMatchForm);
       setEditingMatchId(null);
 
-      await loadMatches();
-
       setMessage(
-        editingMatchId
+        wasEditing
           ? "تم تعديل المباراة بنجاح."
           : "تمت إضافة المباراة بنجاح."
       );
+
     } catch (error) {
-      console.error("Save match error:", error);
-      setMessage("تعذر حفظ المباراة: " + (error.message || "خطأ غير معروف"));
+      console.error("SABRI MATCH ERROR:", error);
+
+      setMessage(
+        "فشل حفظ المباراة: " + getErrorDetails(error)
+      );
+
     } finally {
       setBusy(false);
     }
@@ -603,10 +653,13 @@ export default function Home() {
 
       if (error) throw error;
 
+      setMatches(previous =>
+        previous.filter(match => String(match.id) !== String(id))
+      );
+
       setMessage("تم حذف المباراة.");
-      await loadMatches();
     } catch (error) {
-      setMessage("تعذر حذف المباراة: " + error.message);
+      setMessage("تعذر حذف المباراة: " + getErrorDetails(error));
     } finally {
       setBusy(false);
     }
@@ -1277,6 +1330,7 @@ const styles = {
   message: {
     color: "#38bdf8",
     marginTop: "20px",
-    lineHeight: "1.7"
+    lineHeight: "1.7",
+    overflowWrap: "anywhere"
   }
 };
