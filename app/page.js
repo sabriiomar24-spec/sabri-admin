@@ -34,7 +34,6 @@ function normalizeName(name) {
     .toLocaleLowerCase();
 }
 
-// قراءة ملف M3U واستخراج القنوات
 function parseM3U(content) {
   const lines = content
     .replace(/^\uFEFF/, "")
@@ -140,21 +139,25 @@ export default function Home() {
     setBusy(true);
     setMessage("");
 
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password
-    });
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password
+      });
 
-    if (error) {
+      if (error) throw error;
+
+      if (data.user.id !== ADMIN_UID) {
+        await supabase.auth.signOut();
+        setMessage("هذا الحساب ليس حساب المدير.");
+      } else {
+        setMessage("تم تسجيل الدخول بنجاح.");
+      }
+    } catch (error) {
       setMessage("تعذر تسجيل الدخول: " + error.message);
-    } else if (data.user.id !== ADMIN_UID) {
-      await supabase.auth.signOut();
-      setMessage("هذا الحساب ليس حساب المدير.");
-    } else {
-      setMessage("تم تسجيل الدخول بنجاح.");
+    } finally {
+      setBusy(false);
     }
-
-    setBusy(false);
   }
 
   async function changePassword(e) {
@@ -173,20 +176,22 @@ export default function Home() {
     setBusy(true);
     setMessage("");
 
-    const { error } = await supabase.auth.updateUser({
-      password: newPassword
-    });
+    try {
+      const { error } = await supabase.auth.updateUser({
+        password: newPassword
+      });
 
-    if (error) {
-      setMessage("تعذر تغيير كلمة المرور: " + error.message);
-    } else {
+      if (error) throw error;
+
       setRecoveryMode(false);
       setNewPassword("");
       setConfirmPassword("");
       setMessage("تم تغيير كلمة المرور بنجاح.");
+    } catch (error) {
+      setMessage("تعذر تغيير كلمة المرور: " + error.message);
+    } finally {
+      setBusy(false);
     }
-
-    setBusy(false);
   }
 
   async function loadChannels() {
@@ -216,7 +221,6 @@ export default function Home() {
     }
   }
 
-  // إضافة قناة أو تحديث رابط البث فقط عند تكرار الاسم
   async function saveChannel(e) {
     e.preventDefault();
 
@@ -263,17 +267,13 @@ export default function Home() {
       if (duplicate) {
         result = await supabase
           .from("channels")
-          .update({
-            stream_url: payload.stream_url
-          })
+          .update({ stream_url: payload.stream_url })
           .eq("id", duplicate.id);
-
       } else if (editingId) {
         result = await supabase
           .from("channels")
           .update(payload)
           .eq("id", editingId);
-
       } else {
         result = await supabase
           .from("channels")
@@ -293,7 +293,6 @@ export default function Home() {
       setForm(emptyForm);
       setEditingId(null);
       await loadChannels();
-
     } catch (error) {
       setMessage("تعذر حفظ القناة: " + error.message);
     } finally {
@@ -301,7 +300,6 @@ export default function Home() {
     }
   }
 
-  // استيراد M3U مع الاحتفاظ بشعار القنوات الموجودة
   async function importM3U(content) {
     if (user?.id !== ADMIN_UID) return;
 
@@ -330,7 +328,6 @@ export default function Home() {
 
       (existing || []).forEach(channel => {
         const key = normalizeName(channel.name);
-
         if (key && !channelMap.has(key)) {
           channelMap.set(key, channel.id);
         }
@@ -352,13 +349,10 @@ export default function Home() {
         if (existingId) {
           result = await supabase
             .from("channels")
-            .update({
-              stream_url: payload.stream_url
-            })
+            .update({ stream_url: payload.stream_url })
             .eq("id", existingId);
 
           if (!result.error) replaced++;
-
         } else {
           result = await supabase
             .from("channels")
@@ -368,16 +362,13 @@ export default function Home() {
 
           if (!result.error) {
             added++;
-
             if (result.data?.id) {
               channelMap.set(key, result.data.id);
             }
           }
         }
 
-        if (result.error) {
-          failed++;
-        }
+        if (result.error) failed++;
       }
 
       await loadChannels();
@@ -387,7 +378,6 @@ export default function Home() {
         " قناة، وتحديث رابط " + replaced +
         " قناة مع الاحتفاظ بشعاراتها، وتعذر حفظ " + failed + " قناة."
       );
-
     } catch (error) {
       setMessage("فشل الاستيراد: " + error.message);
     } finally {
@@ -397,7 +387,6 @@ export default function Home() {
 
   async function importM3UFile(e) {
     const file = e.target.files?.[0];
-
     if (!file) return;
 
     try {
@@ -437,7 +426,6 @@ export default function Home() {
       setBusy(false);
       await importM3U(content);
       setM3uUrl("");
-
     } catch (error) {
       setBusy(false);
       setMessage(
@@ -463,7 +451,6 @@ export default function Home() {
 
   async function deleteChannel(id) {
     if (user?.id !== ADMIN_UID) return;
-
     if (!window.confirm("هل تريد حذف هذه القناة؟")) return;
 
     setBusy(true);
@@ -478,7 +465,6 @@ export default function Home() {
 
       setMessage("تم حذف القناة.");
       await loadChannels();
-
     } catch (error) {
       setMessage(
         error.code === "23503"
@@ -490,74 +476,96 @@ export default function Home() {
     }
   }
 
-  // إضافة مباراة أو تعديلها
   async function saveMatch(e) {
     e.preventDefault();
 
-    if (user?.id !== ADMIN_UID) return;
+    if (user?.id !== ADMIN_UID) {
+      setMessage("ليس لديك صلاحية إضافة المباريات.");
+      return;
+    }
 
     if (channels.length === 0) {
       setMessage("أضف قناة واحدة على الأقل قبل إضافة مباراة.");
       return;
     }
 
-    if (!matchForm.channel_id) {
-      setMessage("يرجى اختيار القناة الناقلة.");
+    const channelId = Number(matchForm.channel_id);
+
+    if (!matchForm.channel_id || !Number.isInteger(channelId) || channelId <= 0) {
+      setMessage("يرجى اختيار قناة ناقلة صحيحة.");
+      return;
+    }
+
+    const selectedChannel = channels.find(
+      channel => Number(channel.id) === channelId
+    );
+
+    if (!selectedChannel) {
+      setMessage("القناة المختارة غير موجودة. حدّث قائمة القنوات ثم حاول مجدداً.");
+      return;
+    }
+
+    const payload = {
+      team1_name: matchForm.team1_name.trim(),
+      team1_logo: matchForm.team1_logo.trim() || null,
+      team2_name: matchForm.team2_name.trim(),
+      team2_logo: matchForm.team2_logo.trim() || null,
+      competition: matchForm.competition.trim() || null,
+      match_date: matchForm.match_date,
+      match_time: matchForm.match_time,
+      channel_id: channelId
+    };
+
+    if (
+      !payload.team1_name ||
+      !payload.team2_name ||
+      !payload.match_date ||
+      !payload.match_time
+    ) {
+      setMessage("يرجى إدخال أسماء الفريقين والتاريخ والتوقيت.");
       return;
     }
 
     setBusy(true);
-    setMessage("");
+    setMessage("جارٍ حفظ المباراة...");
 
     try {
-      const payload = {
-        team1_name: matchForm.team1_name.trim(),
-        team1_logo: matchForm.team1_logo.trim(),
-        team2_name: matchForm.team2_name.trim(),
-        team2_logo: matchForm.team2_logo.trim(),
-        competition: matchForm.competition.trim(),
-        match_date: matchForm.match_date,
-        match_time: matchForm.match_time,
-        channel_id: matchForm.channel_id
-      };
-
-      if (
-        !payload.team1_name ||
-        !payload.team2_name ||
-        !payload.match_date ||
-        !payload.match_time
-      ) {
-        setMessage("يرجى إدخال أسماء الفريقين والتاريخ والتوقيت.");
-        return;
-      }
-
       let result;
 
       if (editingMatchId) {
         result = await supabase
           .from("matches")
           .update(payload)
-          .eq("id", editingMatchId);
+          .eq("id", editingMatchId)
+          .select()
+          .single();
       } else {
         result = await supabase
           .from("matches")
-          .insert([payload]);
+          .insert([payload])
+          .select()
+          .single();
       }
 
       if (result.error) throw result.error;
+
+      if (!result.data) {
+        throw new Error("لم تُرجع قاعدة البيانات سجل المباراة بعد الحفظ.");
+      }
+
+      setMatchForm(emptyMatchForm);
+      setEditingMatchId(null);
+
+      await loadMatches();
 
       setMessage(
         editingMatchId
           ? "تم تعديل المباراة بنجاح."
           : "تمت إضافة المباراة بنجاح."
       );
-
-      setMatchForm(emptyMatchForm);
-      setEditingMatchId(null);
-      await loadMatches();
-
     } catch (error) {
-      setMessage("تعذر حفظ المباراة: " + error.message);
+      console.error("Save match error:", error);
+      setMessage("تعذر حفظ المباراة: " + (error.message || "خطأ غير معروف"));
     } finally {
       setBusy(false);
     }
@@ -583,7 +591,6 @@ export default function Home() {
 
   async function deleteMatch(id) {
     if (user?.id !== ADMIN_UID) return;
-
     if (!window.confirm("هل تريد حذف هذه المباراة؟")) return;
 
     setBusy(true);
@@ -598,7 +605,6 @@ export default function Home() {
 
       setMessage("تم حذف المباراة.");
       await loadMatches();
-
     } catch (error) {
       setMessage("تعذر حذف المباراة: " + error.message);
     } finally {
@@ -717,7 +723,6 @@ export default function Home() {
         </button>
       </header>
 
-      {/* إضافة وتعديل القنوات */}
       <section style={styles.panel}>
         <h2>{editingId ? "تعديل قناة" : "إضافة قناة جديدة"}</h2>
 
@@ -785,7 +790,6 @@ export default function Home() {
         </form>
       </section>
 
-      {/* استيراد M3U */}
       <section style={styles.panel}>
         <h2>استيراد قوائم M3U</h2>
 
@@ -825,7 +829,6 @@ export default function Home() {
         </form>
       </section>
 
-      {/* إدارة المباريات */}
       <section style={styles.panel}>
         <h2>{editingMatchId ? "تعديل المباراة" : "إضافة مباراة جديدة"}</h2>
 
@@ -949,6 +952,7 @@ export default function Home() {
           )}
 
           <button
+            type="submit"
             style={styles.primary}
             disabled={busy || channels.length === 0}
           >
@@ -974,7 +978,6 @@ export default function Home() {
         </form>
       </section>
 
-      {/* قائمة المباريات */}
       <section style={styles.panel}>
         <div style={styles.header}>
           <h2>المباريات ({matches.length})</h2>
@@ -1009,7 +1012,6 @@ export default function Home() {
                 )}
 
                 <strong>{match.team1_name}</strong>
-
                 <span style={styles.vs}>VS</span>
 
                 {match.team2_logo && (
@@ -1059,7 +1061,6 @@ export default function Home() {
         })}
       </section>
 
-      {/* قائمة القنوات */}
       <section style={styles.panel}>
         <div style={styles.header}>
           <h2>القنوات ({channels.length})</h2>
